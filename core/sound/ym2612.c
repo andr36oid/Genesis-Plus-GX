@@ -627,6 +627,20 @@ typedef struct
 /* emulated chip */
 static YM2612 ym2612;
 
+/* Derived from the 24 SSG-EG enable bits. Keep it outside the saved
+ * chip so the state format and operator timing stay unchanged. */
+static UINT32 ssg_enabled;
+
+static void refresh_ssg_enabled(void)
+{
+  int c, s;
+  ssg_enabled = 0;
+  for (c = 0; c < 6; c++)
+    for (s = 0; s < 4; s++)
+      if (ym2612.CH[c].SLOT[s].ssg & 8)
+        ssg_enabled |= 1u << (4 * c + s);
+}
+
 /* current chip state */
 static INT32  m2,c1,c2;   /* Phase Modulation input for operators 2,3,4 */
 static INT32  mem;        /* one sample delay memory */
@@ -1609,6 +1623,10 @@ INLINE void OPNWriteReg(int r, int v)
 
     case 0x90:  /* SSG-EG */
       SLOT->ssg  = v&0x0f;
+      if (v & 8)
+        ssg_enabled |= 1u << (4 * c + OPN_SLOT(r));
+      else
+        ssg_enabled &= ~(1u << (4 * c + OPN_SLOT(r)));
 
       /* recalculate EG output */
       if (SLOT->state > EG_REL)
@@ -1905,6 +1923,7 @@ static void init_tables(void)
 void YM2612Init(void)
 {
   memset(&ym2612,0,sizeof(YM2612));
+  ssg_enabled = 0;
   init_tables();
 }
 
@@ -1937,6 +1956,7 @@ void YM2612ResetChip(void)
   ym2612.OPN.ST.TAL = 1024;
 
   reset_channels(&ym2612.CH[0] , 6 );
+  ssg_enabled = 0;
 
   for(i = 0xb6 ; i >= 0xb4 ; i-- )
   {
@@ -2044,7 +2064,8 @@ void YM2612Update(int *buffer, int length)
     out_fm[5] = 0;
 
     /* update SSG-EG output */
-    update_ssg_eg_channels(&ym2612.CH[0]);
+    if (ssg_enabled)
+      update_ssg_eg_channels(&ym2612.CH[0]);
 
     /* calculate FM */
     if (!ym2612.dacen)
@@ -2171,6 +2192,7 @@ void YM2612Config(int type)
 {
   /* YM2612 chip type */
   chip_type = type;
+  refresh_ssg_enabled();
 
   /* carrier operator outputs bitmask */
   if (chip_type < YM2612_ENHANCED)
@@ -2223,6 +2245,7 @@ int YM2612LoadContext(unsigned char *state)
 
   /* restore YM2612 context */
   load_param(&ym2612, sizeof(ym2612));
+  refresh_ssg_enabled();
 
   /* restore DT table address pointer for each channel slots */
   for (c=0; c<6; c++)

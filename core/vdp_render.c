@@ -41,6 +41,9 @@
  ****************************************************************************************/
 
 #include "shared.h"
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 #include "md_ntsc.h"
 #include "sms_ntsc.h"
 
@@ -1530,6 +1533,36 @@ void render_bg_m4(int line)
 
 /* Mode 5 */
 #ifndef ALT_RENDERER
+/* Plane A wins priority ties. Clear transparent pixels first so a visible
+ * high-priority color (0x41..0x7f) beats even a high-priority B (0x40).
+ * Shadow/highlight uses the original priority bits, even for transparency. */
+INLINE void merge_bg(uint8 *srca, uint8 *srcb, uint8 *dst, int ste, int width)
+{
+#if defined(__aarch64__) && defined(__ARM_NEON)
+  const uint8x16_t colors = vdupq_n_u8(0x0f);
+  const uint8x16_t priority = vdupq_n_u8(0x40);
+  const uint8x16_t pixels = vdupq_n_u8(0x7f);
+  for (; width >= 16; width -= 16, srca += 16, srcb += 16, dst += 16)
+  {
+    uint8x16_t a = vld1q_u8(srca);
+    uint8x16_t b = vld1q_u8(srcb);
+    uint8x16_t av = vandq_u8(a, vtstq_u8(a, colors));
+    uint8x16_t bv = vandq_u8(b, vtstq_u8(b, colors));
+    uint8x16_t af = vandq_u8(av, pixels);
+    uint8x16_t use_a = vcgtq_u8(af, vandq_u8(bv, priority));
+    uint8x16_t result = vbslq_u8(use_a, af, vandq_u8(bv, pixels));
+    if (ste)
+    {
+      uint8x16_t intensity = vandq_u8(vorrq_u8(a, b), priority);
+      result = vorrq_u8(result, vshlq_n_u8(intensity, 1));
+    }
+    vst1q_u8(dst, result);
+  }
+  if (!width) return;
+#endif
+  merge(srca, srcb, dst, lut[ste >> 2], width);
+}
+
 void render_bg_m5(int line)
 {
   int column;
@@ -1678,7 +1711,7 @@ void render_bg_m5(int line)
   }
 
   /* Merge background layers */
-  merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[(reg[12] & 0x08) >> 2], bitmap.viewport.w);
+  merge_bg(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], reg[12] & 0x08, bitmap.viewport.w);
 }
 
 void render_bg_m5_vs(int line)
@@ -1868,7 +1901,7 @@ void render_bg_m5_vs(int line)
   }
 
   /* Merge background layers */
-  merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[(reg[12] & 0x08) >> 2], bitmap.viewport.w);
+  merge_bg(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], reg[12] & 0x08, bitmap.viewport.w);
 }
 
 /* Enhanced function that allows each cell to be vscrolled individually, instead of being limited to 2-cell */
@@ -2157,7 +2190,7 @@ void render_bg_m5_vs_enhanced(int line)
   }
 
   /* Merge background layers */
-  merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[(reg[12] & 0x08) >> 2], bitmap.viewport.w);
+  merge_bg(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], reg[12] & 0x08, bitmap.viewport.w);
 }
 
 void render_bg_m5_im2(int line)
@@ -2312,7 +2345,7 @@ void render_bg_m5_im2(int line)
   }
 
   /* Merge background layers */
-  merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[(reg[12] & 0x08) >> 2], bitmap.viewport.w);
+  merge_bg(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], reg[12] & 0x08, bitmap.viewport.w);
 }
 
 void render_bg_m5_im2_vs(int line)
@@ -2505,7 +2538,7 @@ void render_bg_m5_im2_vs(int line)
   }
 
   /* Merge background layers */
-  merge(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], lut[(reg[12] & 0x08) >> 2], bitmap.viewport.w);
+  merge_bg(&linebuf[1][0x20], &linebuf[0][0x20], &linebuf[0][0x20], reg[12] & 0x08, bitmap.viewport.w);
 }
 
 #else
@@ -4926,6 +4959,22 @@ void blank_line(int line, int offset, int width)
   remap_line(line);
 }
 
+/* Framebuffer, line buffer and palette are distinct. Expose independent
+ * lookups so in-order cores can issue loads before earlier colors arrive. */
+INLINE void remap_pixels(PIXEL_OUT_T *dst, const uint8 *src, const PIXEL_OUT_T *palette, int width)
+{
+#if defined(__aarch64__) && defined(USE_16BPP_RENDERING)
+  for (; width >= 8; width -= 8, src += 8, dst += 8)
+  {
+    PIXEL_OUT_T row[8];
+    int i;
+    for (i = 0; i < 8; i++) row[i] = palette[src[i]];
+    memcpy(dst, row, sizeof(row));
+  }
+#endif
+  while (width-- > 0) *dst++ = palette[*src++];
+}
+
 void remap_line(int line)
 {
   /* Line width */
@@ -4977,11 +5026,7 @@ void remap_line(int line)
     }
     else
     {
-      do
-      {
-        *dst++ = pixel[*src++];
-      }
-      while (--width);
+      remap_pixels(dst, src, pixel, width);
     }
  #endif
   }
