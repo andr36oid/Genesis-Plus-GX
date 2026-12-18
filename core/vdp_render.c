@@ -1450,22 +1450,33 @@ INLINE void draw_m4_span(uint8 *out, const uint16 *nt, int index, int row, int c
   const unsigned mask01 = 0x601 | (reg[3] << 1);
   const unsigned mask23 = 0x63F | ((reg[4] & 7) << 6);
   int i;
+  if (system_hw > SYSTEM_SMS)
+  {
+    /* The three span lengths (32, 24 and 8) are multiples of four.
+     * Each name lookup wraps independently at the end of the row. */
+    for (i = 0; i < count; i += 4)
+    {
+      uint64_t tiles[4];
+      int j;
+      for (j = 0; j < 4; ++j)
+      {
+        unsigned attr = nt[(index + i + j) & 31];
+        memcpy(&tiles[j], bg_pattern_cache + (((attr & 0x7FF) << 6) | row), 8);
+        tiles[j] |= ((attr >> 11) & 3) * 0x1010101010101010ULL;
+      }
+      memcpy(out + 8*i, tiles, sizeof(tiles));
+    }
+    return;
+  }
+
+  /* 315-5124 masks bitplanes 0/1 and 2/3 independently. */
   for (i = 0; i < count; ++i)
   {
     unsigned attr = nt[(index + i) & 31];
-    uint64_t bits;
-    if (system_hw <= SYSTEM_SMS)
-    {
-      /* 315-5124 masks bitplanes 0/1 and 2/3 independently. */
-      uint64_t hi;
-      memcpy(&bits, bg_pattern_cache + (((attr & mask01) << 6) | row), 8);
-      memcpy(&hi, bg_pattern_cache + (((attr & mask23) << 6) | row), 8);
-      bits = (bits & 0x0303030303030303ULL) | (hi & 0x0C0C0C0C0C0C0C0CULL);
-    }
-    else
-    {
-      memcpy(&bits, bg_pattern_cache + (((attr & 0x7FF) << 6) | row), 8);
-    }
+    uint64_t bits, hi;
+    memcpy(&bits, bg_pattern_cache + (((attr & mask01) << 6) | row), 8);
+    memcpy(&hi, bg_pattern_cache + (((attr & mask23) << 6) | row), 8);
+    bits = (bits & 0x0303030303030303ULL) | (hi & 0x0C0C0C0C0C0C0C0CULL);
     bits |= ((attr >> 11) & 3) * 0x1010101010101010ULL;
     memcpy(out + 8*i, &bits, 8);
   }
@@ -4503,8 +4514,34 @@ void parse_satb_m4(int line)
   st = &vram[st_mask & 0x3F00];
 
   /* Parse Sprite Table (64 entries) */
-  do
+#if defined(__aarch64__) && defined(__ARM_NEON) && defined(LSB_FIRST)
+  /* Wrapping Y subtracts 256, so every visible row also passes the
+   * unsigned byte test. Keep possible wrap aliases for the exact check
+   * below. Include 0xD0 so the normal end marker rule runs in order. */
+  const int zoom = (system_hw < SYSTEM_MD) ? (reg[1] & 1) : 0;
+  const uint8x16_t span = vdupq_n_u8(height << zoom);
+  const uint8x16_t scan = vdupq_n_u8((uint8)line);
+  int next = 0;
+  uint64_t mask = 0;
+  while (mask || (next < 64))
   {
+    if (!mask)
+    {
+      uint8x16_t y = vld1q_u8(st + next);
+      uint8x16_t hit = vcltq_u8(vsubq_u8(scan, y), span);
+      hit = vorrq_u8(hit, vceqq_u8(y, vdupq_n_u8(208)));
+      /* Keep one bit per nibble, in sprite table order. */
+      mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(hit), 4)), 0);
+      mask &= 0x1111111111111111ULL;
+      next += 16;
+      if (!mask) continue;
+    }
+    i = next - 16 + (__builtin_ctzll(mask) >> 2);
+    mask &= mask - 1;
+#else
+  for (i = 0; i < 64; ++i)
+  {
+#endif
     /* Read sprite Y position */
     ypos = st[i];
 
@@ -4561,7 +4598,6 @@ void parse_satb_m4(int line)
       object_info++;
     }
   }
-  while (++i < 64);
 
   /* Update sprite count for next line */
   object_count[(line + 1) & 1] = count;
