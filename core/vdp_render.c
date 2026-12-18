@@ -423,6 +423,39 @@ INLINE void WRITE_LONG(void *address, uint32 data)
 #endif /* ALIGN_LONG */
 #endif /* ALT_RENDERER */
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+/* Mode 5 draws whole 8-pixel rows, front sprite first. Bit 7 records
+ * coverage even when an opaque high-priority background hides a sprite. */
+static inline unsigned int draw_sprite_m5(uint8 *dst, const uint8 *src, unsigned attr, int ste)
+{
+  const uint8x8_t nibble = vdup_n_u8(0x0f);
+  const uint8x8_t marker = vdup_n_u8(0x80);
+  const uint8x8_t bx = vld1_u8(dst);
+  const uint8x8_t sx = vorr_u8(vld1_u8(src), vdup_n_u8(attr));
+  const uint8x8_t active = vtst_u8(sx, nibble);
+  const uint8x8_t previous = vtst_u8(bx, marker);
+  uint8x8_t c;
+
+  if (ste)
+  {
+    /* Keep priority and operator colours for the later STE merge. */
+    c = vbsl_u8(previous, bx, sx);
+    c = vand_u8(c, vorr_u8(vtst_u8(c, nibble), vdup_n_u8(0xc0)));
+    c = vbsl_u8(active, vorr_u8(c, marker), bx);
+  }
+  else
+  {
+    uint8x8_t hidden = vtst_u8(vbic_u8(bx, sx), vdup_n_u8(0x40));
+    hidden = vand_u8(hidden, vtst_u8(bx, nibble));
+    c = vand_u8(vbsl_u8(hidden, bx, sx), vdup_n_u8(0x3f));
+    c = vbsl_u8(vbic_u8(active, previous), vorr_u8(c, marker), bx);
+  }
+  vst1_u8(dst, c);
+  return (vmaxv_u8(vand_u8(bx, active)) & 0x80) >> 2;
+}
+
+#define DRAW_SPRITE_TILE(WIDTH,ATTR,TABLE) status |= draw_sprite_m5(lb, src, ATTR, (TABLE) == lut[3]);
+#else
 #define DRAW_SPRITE_TILE(WIDTH,ATTR,TABLE)  \
   for (i=0;i<WIDTH;i++) \
   { \
@@ -434,6 +467,8 @@ INLINE void WRITE_LONG(void *address, uint32 data)
       status |= ((temp & 0x8000) >> 10); \
     } \
   }
+
+#endif
 
 #define DRAW_SPRITE_TILE_ACCURATE(WIDTH,ATTR,TABLE)  \
   for (i=0;i<WIDTH;i++) \
@@ -1407,18 +1442,43 @@ void render_bg_inv(int line)
 }
 
 /* Mode 4 */
+#if defined(__aarch64__) && defined(LSB_FIRST)
+/* One cached row is eight bytes. The destination can start on any
+   byte after horizontal scrolling. */
+INLINE void draw_m4_span(uint8 *out, const uint16 *nt, int index, int row, int count)
+{
+  const unsigned mask01 = 0x601 | (reg[3] << 1);
+  const unsigned mask23 = 0x63F | ((reg[4] & 7) << 6);
+  int i;
+  for (i = 0; i < count; ++i)
+  {
+    unsigned attr = nt[(index + i) & 31];
+    uint64_t bits;
+    if (system_hw <= SYSTEM_SMS)
+    {
+      /* 315-5124 masks bitplanes 0/1 and 2/3 independently. */
+      uint64_t hi;
+      memcpy(&bits, bg_pattern_cache + (((attr & mask01) << 6) | row), 8);
+      memcpy(&hi, bg_pattern_cache + (((attr & mask23) << 6) | row), 8);
+      bits = (bits & 0x0303030303030303ULL) | (hi & 0x0C0C0C0C0C0C0C0CULL);
+    }
+    else
+    {
+      memcpy(&bits, bg_pattern_cache + (((attr & 0x7FF) << 6) | row), 8);
+    }
+    bits |= ((attr >> 11) & 3) * 0x1010101010101010ULL;
+    memcpy(out + 8*i, &bits, 8);
+  }
+}
+#endif
+
 void render_bg_m4(int line)
 {
-  int column;
   uint16 *nt;
-  uint32 attr, atex;
 
   /* Horizontal scrolling */
   int index = ((reg[0] & 0x40) && (line < 0x10)) ? 0x100 : reg[0x08];
   int shift = index & 7;
-
-  /* Background line buffer */
-  uint32 *dst = (uint32 *)&linebuf[0][0x20 + shift];
 
   /* Vertical scrolling */
   int v_line = line + vscroll;
@@ -1462,6 +1522,25 @@ void render_bg_m4(int line)
     memset(&linebuf[0][0x20], 0, shift);
     index++;
   }
+
+#if defined(__aarch64__) && defined(LSB_FIRST)
+  uint8 *dst = &linebuf[0][0x20 + shift];
+  if (reg[0] & 0x80)
+  {
+    /* The final eight columns use the unscrolled name table row. */
+    draw_m4_span(dst, nt, index, v_line, 24);
+    if (bitmap.viewport.h > 192)
+      nt = (uint16 *)&vram[(0x3700 & nt_mask) + ((line >> 3) << 6)];
+    else
+      nt = (uint16 *)&vram[(0x3800 + ((line >> 3) << 6)) & nt_mask];
+    draw_m4_span(dst + 24*8, nt, index + 24, (line & 7) << 3, 8);
+  }
+  else
+    draw_m4_span(dst, nt, index, v_line, 32);
+#else
+  int column;
+  uint32 attr, atex;
+  uint32 *dst = (uint32 *)&linebuf[0][0x20 + shift];
 
   /* Draw tiles (32 x 8 pixels) */
   for(column = 0; column < 32; column++, index++)
@@ -1529,6 +1608,7 @@ void render_bg_m4(int line)
 #endif
     }
   }
+#endif
 }
 
 /* Mode 5 */

@@ -614,6 +614,11 @@ INLINE void advance(void)
 
     ym2413.eg_cnt++;
 
+    /* Specialize the modulator and carrier in order. Carrier dump
+       can reset both phases, so finish the envelope pass first. */
+#if defined(__clang__) && defined(__aarch64__)
+#pragma clang loop unroll_count(2)
+#endif
     for (i=0; i<9*2; i++)
     {
       CH  = &ym2413.P_CH[i>>1];
@@ -769,35 +774,30 @@ INLINE void advance(void)
     }
   }
 
-  for (i=0; i<9*2; i++)
+  for (i=0; i<9; i++)
   {
-    CH  = &ym2413.P_CH[i/2];
-    op  = &CH->SLOT[i&1];
+    CH = &ym2413.P_CH[i];
+    op = CH->SLOT;
 
-    /* Phase Generator */
-    if(op->vib)
+    /* Both operators use the same pitch and PM offset. Operators without
+       vibrato keep their own precomputed frequency, even if the other
+       operator is modulated. */
+    if (op[0].vib | op[1].vib)
     {
-      UINT8 block;
-
-      unsigned int fnum_lfo   = 8*((CH->block_fnum&0x01c0) >> 6);
-      unsigned int block_fnum = CH->block_fnum * 2;
-      signed int lfo_fn_table_index_offset = lfo_pm_table[LFO_PM + fnum_lfo ];
-
-      if (lfo_fn_table_index_offset)  /* LFO phase modulation active */
+      unsigned int fnum_lfo = 8*((CH->block_fnum & 0x01c0) >> 6);
+      signed int offset = lfo_pm_table[LFO_PM + fnum_lfo];
+      if (offset)
       {
-        block_fnum += lfo_fn_table_index_offset;
-        block = (block_fnum&0x1c00) >> 10;
-        op->phase += (ym2413.fn_tab[block_fnum&0x03ff] >> (7-block)) * op->mul;
-      }
-      else  /* LFO phase modulation  = zero */
-      {
-        op->phase += op->freq;
+        unsigned int block_fnum = CH->block_fnum * 2 + offset;
+        unsigned int block = (block_fnum & 0x1c00) >> 10;
+        unsigned int pitch = ym2413.fn_tab[block_fnum & 0x03ff] >> (7-block);
+        op[0].phase += op[0].vib ? pitch * op[0].mul : op[0].freq;
+        op[1].phase += op[1].vib ? pitch * op[1].mul : op[1].freq;
+        continue;
       }
     }
-    else  /* LFO phase modulation disabled for this operator */
-    {
-      op->phase += op->freq;
-    }
+    op[0].phase += op[0].freq;
+    op[1].phase += op[1].freq;
   }
 
   /*  The Noise Generator of the YM3812 is 23-bit shift register.

@@ -254,8 +254,33 @@ void m68k_set_irq_delay(unsigned int int_level)
   m68ki_check_interrupts(); /* Level triggered (IRQ) */
 }
 
+#if defined(__LIBRETRO__) && defined(M68K_OVERCLOCK_SHIFT) && !defined(BUILD_TABLES)
+/* CPU Speed is applied by the frontend between runs. Its settings are
+ * 100..500%, so scaling can only reduce the unsigned byte costs. */
+static const unsigned char *m68k_run_costs(int ratio)
+{
+  static unsigned char scaled[0x10000];
+  static int cached_ratio = -1;
+  if (ratio == (1 << M68K_OVERCLOCK_SHIFT))
+    return CYC_INSTRUCTION;
+
+  if (cached_ratio != ratio)
+  {
+    unsigned i;
+    for (i = 0; i < 0x10000; i++)
+      scaled[i] = (CYC_INSTRUCTION[i] * ratio) >> M68K_OVERCLOCK_SHIFT;
+    cached_ratio = ratio;
+  }
+  return scaled;
+}
+#endif
+
 void m68k_run(unsigned int cycles) 
 {
+#if defined(__LIBRETRO__) && defined(M68K_OVERCLOCK_SHIFT) && !defined(BUILD_TABLES)
+  const unsigned char *costs = m68k_run_costs(m68k.cycle_ratio);
+#endif
+
   /* Make sure CPU is not already ahead */
   if (m68k.cycles >= cycles)
   {
@@ -308,7 +333,13 @@ void m68k_run(unsigned int cycles)
 
     /* Execute instruction */
     m68ki_instruction_jump_table[REG_IR]();
+#if defined(__LIBRETRO__) && defined(M68K_OVERCLOCK_SHIFT) && !defined(BUILD_TABLES)
+    /* As before, read IR after the handler. Exceptions and adjustments
+       still use raw costs and their original rounding boundaries. */
+    m68k.cycles += costs[REG_IR];
+#else
     USE_CYCLES(CYC_INSTRUCTION[REG_IR]);
+#endif
 
     /* Trace m68k_exception, if necessary */
     m68ki_exception_if_trace(); /* auto-disable (see m68kcpu.h) */
