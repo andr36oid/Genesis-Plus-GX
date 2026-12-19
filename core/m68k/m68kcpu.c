@@ -19,7 +19,8 @@ extern int vdp_68k_irq_ack(int int_level);
 #include "m68kcpu.h"
 
 #if defined(__LIBRETRO__) && defined(M68K_OVERCLOCK_SHIFT) && !defined(BUILD_TABLES) && !defined(HOOK_CPU) && M68K_EMULATE_PREFETCH && !M68K_EMULATE_TRACE
-/* Exact fast path for the RAM flag wait loop "A: tst.b (xxx).w / bne.s A" of the main 68000.
+/* Exact fast path for the RAM flag wait loops "A: tst.b/tst.w/tst.l/cmp.l (xxx).w(,d0) / bne.s or beq.s A"
+ * of the main 68000 (the first form alone was the earlier tst.b patch).
  * Inside one m68k_run() nothing but this loop runs: the Z80, VDP, DMA and interrupt lines only
  * change between runs or through memory handlers, and these two instructions call none (the flag
  * is plain work RAM). The run loop does not test interrupts per instruction. So the loop is a
@@ -37,29 +38,49 @@ static const unsigned char *m68k_run_costs(int ratio);
 extern unsigned char work_ram[];
 extern int gx_skip_wait_loops;
 
-static WAIT_LOOP_COLD void m68ki_wait_loop_tst_8_aw(uint ea)
+static int m68ki_wait_plain(uint ea, uint size)
 {
-  /* called with PC = A+4 and the prefetch holding the word at A+4 */
+  /* the operand is read with read8 (bytes) or read16 (words, and each half of a long) */
+  cpu_memory_map *m = &m68ki_cpu.memory_map[(ea >> 16) & 0xff];
+  if (m->base != work_ram || (size == 1 ? (m->read8 != NULL) : (m->read16 != NULL)))
+    return 0;
+  if (size == 4)
+  {
+    m = &m68ki_cpu.memory_map[((ea + 2) >> 16) & 0xff];
+    if (m->base != work_ram || m->read16)
+      return 0;
+  }
+  return 1;
+}
+
+static WAIT_LOOP_COLD void m68ki_wait_loop(uint ea, uint size)
+{
+  /* called by the test/compare at A with PC = A+4, the prefetch holding the word at A+4 and the flags set */
   uint a = REG_PC - 4;
+  uint t = REG_IR;
+  uint b = CPU_PREF_DATA;
   uint end = m68ki_cpu.cycle_end;
   const unsigned char *costs;
   sint c, r, ct, cb;
 
-  if (!gx_skip_wait_loops || CPU_PREF_DATA != 0x66fa || CPU_PREF_ADDR != REG_PC)
+  if (!gx_skip_wait_loops)
     return;
-  if (m68ki_cpu.memory_map[(ea >> 16) & 0xff].read8 || m68ki_cpu.memory_map[(ea >> 16) & 0xff].base != work_ram)
+
+  /* The caller checked the exact branch opcode for the new Z flag:
+   * BNE.S back with Z clear or BEQ.S back with Z set. */
+  if (CPU_PREF_ADDR != REG_PC || !m68ki_wait_plain(ea, size))
     return;
   /* the next iterations fetch the opcode at A from memory again */
-  if (m68k_read_immediate_16(a) != 0x4a38)
+  if (m68k_read_immediate_16(a) != t)
     return;
 
   costs = m68k_run_costs(m68ki_cpu.cycle_ratio);
-  ct = costs[0x4a38];
-  cb = costs[0x66fa];
+  ct = costs[t];
+  cb = costs[b];
   if (!ct || !cb)
     return;
 
-  /* this tst.b completes; if the run ends with it there is nothing to replay */
+  /* this test completes; if the run ends with it there is nothing to replay */
   c = m68ki_cpu.cycles + ct;
   if ((uint)c >= end)
     return;
@@ -67,7 +88,7 @@ static WAIT_LOOP_COLD void m68ki_wait_loop_tst_8_aw(uint ea)
   r = m68ki_cpu.refresh_cycles;
   for (;;)
   {
-    /* bne.s A */
+    /* bne.s / beq.s A */
     if (c >= r)
     {
       r = c + (128*7);
@@ -78,7 +99,7 @@ static WAIT_LOOP_COLD void m68ki_wait_loop_tst_8_aw(uint ea)
       /* the run ends after this branch: PC = A, prefetch at A+6 */
       m68ki_cpu.cycles = c;
       m68ki_cpu.refresh_cycles = r;
-      REG_IR = 0x66fa;
+      REG_IR = b;
       REG_PC = a;
       CPU_PREF_ADDR = a + 6;
       CPU_PREF_DATA = m68k_read_immediate_16(a + 6);
@@ -86,7 +107,7 @@ static WAIT_LOOP_COLD void m68ki_wait_loop_tst_8_aw(uint ea)
     }
     c += cb;
 
-    /* tst.b (xxx).w at A, refetched after the branch (same flags) */
+    /* the test at A, refetched after the branch (same operand, same flags) */
     if (c >= r)
     {
       r = c + (128*7);
@@ -94,7 +115,7 @@ static WAIT_LOOP_COLD void m68ki_wait_loop_tst_8_aw(uint ea)
     }
     if ((uint)(c + ct) >= end)
     {
-      /* the run ends after this tst.b: PC = A+4, prefetch at A+4 as now */
+      /* the run ends after the test: PC = A+4, prefetch at A+4 as now */
       m68ki_cpu.cycles = c;
       m68ki_cpu.refresh_cycles = r;
       return;
