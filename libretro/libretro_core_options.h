@@ -875,6 +875,20 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       },
       "8"
    },
+   {
+      "genesis_plus_gx_skip_wait_loops",
+      "Skip wait loops (exact)",
+      NULL,
+      "Speeds up repeated waits while preserving emulated timing.",
+      NULL,
+      "hacks",
+      {
+         { "enabled",  NULL },
+         { "disabled", NULL },
+         { NULL, NULL },
+      },
+      "enabled"
+   },
 #ifdef HAVE_OVERCLOCK
    {
       "genesis_plus_gx_overclock",

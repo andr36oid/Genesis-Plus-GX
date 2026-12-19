@@ -17,6 +17,93 @@ extern int vdp_68k_irq_ack(int int_level);
 
 #include "m68kconf.h"
 #include "m68kcpu.h"
+
+#if defined(__LIBRETRO__) && defined(M68K_OVERCLOCK_SHIFT) && !defined(BUILD_TABLES) && !defined(HOOK_CPU) && M68K_EMULATE_PREFETCH && !M68K_EMULATE_TRACE
+/* Exact fast path for the RAM flag wait loop "A: tst.b (xxx).w / bne.s A" of the main 68000.
+ * Inside one m68k_run() nothing but this loop runs: the Z80, VDP, DMA and interrupt lines only
+ * change between runs or through memory handlers, and these two instructions call none (the flag
+ * is plain work RAM). The run loop does not test interrupts per instruction. So the loop is a
+ * pure function of the cycle counter: the iterations are replayed with the run loop's own steps
+ * (refresh delay test, then the CPU Speed scaled cost, then the end test), and the CPU is left
+ * exactly as after the last instruction the original would have run, minus that instruction's
+ * cost, which m68k_run() adds as usual after the handler returns. */
+#define M68K_WAIT_LOOP_FASTPATH
+#if defined(__GNUC__) || defined(__clang__)
+#define WAIT_LOOP_COLD __attribute__((noinline, cold))
+#else
+#define WAIT_LOOP_COLD
+#endif
+static const unsigned char *m68k_run_costs(int ratio);
+extern unsigned char work_ram[];
+extern int gx_skip_wait_loops;
+
+static WAIT_LOOP_COLD void m68ki_wait_loop_tst_8_aw(uint ea)
+{
+  /* called with PC = A+4 and the prefetch holding the word at A+4 */
+  uint a = REG_PC - 4;
+  uint end = m68ki_cpu.cycle_end;
+  const unsigned char *costs;
+  sint c, r, ct, cb;
+
+  if (!gx_skip_wait_loops || CPU_PREF_DATA != 0x66fa || CPU_PREF_ADDR != REG_PC)
+    return;
+  if (m68ki_cpu.memory_map[(ea >> 16) & 0xff].read8 || m68ki_cpu.memory_map[(ea >> 16) & 0xff].base != work_ram)
+    return;
+  /* the next iterations fetch the opcode at A from memory again */
+  if (m68k_read_immediate_16(a) != 0x4a38)
+    return;
+
+  costs = m68k_run_costs(m68ki_cpu.cycle_ratio);
+  ct = costs[0x4a38];
+  cb = costs[0x66fa];
+  if (!ct || !cb)
+    return;
+
+  /* this tst.b completes; if the run ends with it there is nothing to replay */
+  c = m68ki_cpu.cycles + ct;
+  if ((uint)c >= end)
+    return;
+
+  r = m68ki_cpu.refresh_cycles;
+  for (;;)
+  {
+    /* bne.s A */
+    if (c >= r)
+    {
+      r = c + (128*7);
+      c += (2*7);
+    }
+    if ((uint)(c + cb) >= end)
+    {
+      /* the run ends after this branch: PC = A, prefetch at A+6 */
+      m68ki_cpu.cycles = c;
+      m68ki_cpu.refresh_cycles = r;
+      REG_IR = 0x66fa;
+      REG_PC = a;
+      CPU_PREF_ADDR = a + 6;
+      CPU_PREF_DATA = m68k_read_immediate_16(a + 6);
+      return;
+    }
+    c += cb;
+
+    /* tst.b (xxx).w at A, refetched after the branch (same flags) */
+    if (c >= r)
+    {
+      r = c + (128*7);
+      c += (2*7);
+    }
+    if ((uint)(c + ct) >= end)
+    {
+      /* the run ends after this tst.b: PC = A+4, prefetch at A+4 as now */
+      m68ki_cpu.cycles = c;
+      m68ki_cpu.refresh_cycles = r;
+      return;
+    }
+    c += ct;
+  }
+}
+#endif
+
 #include "m68kops.h"
 
 /* ======================================================================== */
