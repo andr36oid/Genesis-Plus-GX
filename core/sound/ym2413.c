@@ -395,13 +395,13 @@ static const UINT8 mul_tab[16]= {
 *  TL_RES_LEN - sinus resolution (X axis)
 */
 #define TL_TAB_LEN (11*2*TL_RES_LEN)
-static signed int tl_tab[TL_TAB_LEN];
+static signed short tl_tab[TL_TAB_LEN]; /* 12-bit values: 16-bit entries halve the cache footprint */
 
 #define ENV_QUIET    (TL_TAB_LEN>>5)
 
 /* sin waveform table in 'decibel' scale */
 /* two waveforms on OPLL type chips */
-static unsigned int sin_tab[SIN_LEN * 2];
+static unsigned short sin_tab[SIN_LEN * 2]; /* values up to TL_TAB_LEN */
 
 
 /* LFO Amplitude Modulation table (verified on real YM3812)
