@@ -23649,12 +23649,26 @@ static void m68k_op_tst_8_ix(void)
 
 static void m68k_op_tst_8_aw(void)
 {
+#ifdef M68K_WAIT_LOOP_FASTPATH
+  uint ea = EA_AW_8();
+  uint res = m68ki_read_8(ea);
+
+  FLAG_N = NFLAG_8(res);
+  FLAG_Z = res;
+  FLAG_V = VFLAG_CLEAR;
+  FLAG_C = CFLAG_CLEAR;
+
+  /* a non-zero flag keeps a following bne.s back here looping */
+  if (res)
+    m68ki_wait_loop_tst_8_aw(ea);
+#else
   uint res = OPER_AW_8();
 
   FLAG_N = NFLAG_8(res);
   FLAG_Z = res;
   FLAG_V = VFLAG_CLEAR;
   FLAG_C = CFLAG_CLEAR;
+#endif
 }
 
 

@@ -144,6 +144,9 @@ static uint8_t brm_format[0x40] =
 };
 uint8_t cart_size;
 
+/* Frontend setting only. Loading a state must leave the current choice intact. */
+int gx_skip_wait_loops = 1;
+
 static bool is_running = 0;
 static bool restart_eq = false;
 static uint8_t temp[0x10000];
@@ -1379,6 +1382,11 @@ static void check_variables(bool first_run)
   bool reinit               = false;
   bool update_frameskip     = false;
   struct retro_variable var = {0};
+
+  var.key = "genesis_plus_gx_skip_wait_loops";
+  gx_skip_wait_loops = !environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) ||
+                       !var.value || strcmp(var.value, "disabled") != 0;
+  var.value = NULL;
 
   if (first_run)
   {
