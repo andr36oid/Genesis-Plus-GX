@@ -311,10 +311,21 @@
 #endif /* M68K_EMULATE_TRACE */
 
 
+/* The address error trap is armed at every m68k_run() call (once per line). Where available, use
+   _setjmp/_longjmp: on Android (bionic) setjmp also saves the signal mask with a system call each
+   time, which the core never changes; registers, stack and the jump itself are the same. */
+#if defined(__ANDROID__) || defined(__linux__) || defined(__APPLE__)
+  #define M68K_SETJMP(buf) _setjmp(buf)
+  #define M68K_LONGJMP(buf, val) _longjmp(buf, val)
+#else
+  #define M68K_SETJMP(buf) setjmp(buf)
+  #define M68K_LONGJMP(buf, val) longjmp(buf, val)
+#endif
+
 /* Enable or disable Address error emulation */
 #if M68K_EMULATE_ADDRESS_ERROR
   #define m68ki_set_address_error_trap() \
-    if(setjmp(m68ki_cpu.aerr_trap) != 0) \
+    if(M68K_SETJMP(m68ki_cpu.aerr_trap) != 0) \
     { \
       m68ki_exception_address_error(); \
     }
@@ -327,7 +338,7 @@
         m68ki_cpu.aerr_address = ADDR; \
         m68ki_cpu.aerr_write_mode = WRITE_MODE; \
         m68ki_cpu.aerr_fc = FC; \
-        longjmp(m68ki_cpu.aerr_trap, 1); \
+        M68K_LONGJMP(m68ki_cpu.aerr_trap, 1); \
       } \
     }
 #else
