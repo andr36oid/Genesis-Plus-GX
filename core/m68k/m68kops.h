@@ -6534,6 +6534,20 @@ static void m68k_op_cmp_32_ix(void)
 
 static void m68k_op_cmp_32_aw(void)
 {
+#ifdef M68K_WAIT_LOOP_FASTPATH
+  uint ea = EA_AW_32();
+  uint src = m68ki_read_32(ea);
+  uint dst = DX;
+  uint res = dst - src;
+
+  FLAG_N = NFLAG_32(res);
+  FLAG_Z = MASK_OUT_ABOVE_32(res);
+  FLAG_V = VFLAG_SUB_32(src, dst, res);
+  FLAG_C = CFLAG_SUB_32(src, dst, res);
+
+  if (CPU_PREF_DATA == (COND_NE() ? 0x66fa : 0x67fa))
+    m68ki_wait_loop(ea, 4);
+#else
   uint src = OPER_AW_32();
   uint dst = DX;
   uint res = dst - src;
@@ -6542,6 +6556,7 @@ static void m68k_op_cmp_32_aw(void)
   FLAG_Z = MASK_OUT_ABOVE_32(res);
   FLAG_V = VFLAG_SUB_32(src, dst, res);
   FLAG_C = CFLAG_SUB_32(src, dst, res);
+#endif
 }
 
 
@@ -23658,9 +23673,9 @@ static void m68k_op_tst_8_aw(void)
   FLAG_V = VFLAG_CLEAR;
   FLAG_C = CFLAG_CLEAR;
 
-  /* a non-zero flag keeps a following bne.s back here looping */
-  if (res)
-    m68ki_wait_loop_tst_8_aw(ea);
+  /* a following bne.s / beq.s back here may keep looping */
+  if (CPU_PREF_DATA == (COND_NE() ? 0x66fa : 0x67fa))
+    m68ki_wait_loop(ea, 1);
 #else
   uint res = OPER_AW_8();
 
@@ -23751,12 +23766,25 @@ static void m68k_op_tst_16_ix(void)
 
 static void m68k_op_tst_16_aw(void)
 {
+#ifdef M68K_WAIT_LOOP_FASTPATH
+  uint ea = EA_AW_16();
+  uint res = m68ki_read_16(ea);
+
+  FLAG_N = NFLAG_16(res);
+  FLAG_Z = res;
+  FLAG_V = VFLAG_CLEAR;
+  FLAG_C = CFLAG_CLEAR;
+
+  if (CPU_PREF_DATA == (COND_NE() ? 0x66fa : 0x67fa))
+    m68ki_wait_loop(ea, 2);
+#else
   uint res = OPER_AW_16();
 
   FLAG_N = NFLAG_16(res);
   FLAG_Z = res;
   FLAG_V = VFLAG_CLEAR;
   FLAG_C = CFLAG_CLEAR;
+#endif
 }
 
 
@@ -23839,12 +23867,25 @@ static void m68k_op_tst_32_ix(void)
 
 static void m68k_op_tst_32_aw(void)
 {
+#ifdef M68K_WAIT_LOOP_FASTPATH
+  uint ea = EA_AW_32();
+  uint res = m68ki_read_32(ea);
+
+  FLAG_N = NFLAG_32(res);
+  FLAG_Z = res;
+  FLAG_V = VFLAG_CLEAR;
+  FLAG_C = CFLAG_CLEAR;
+
+  if (CPU_PREF_DATA == (COND_NE() ? 0x66fa : 0x67fa))
+    m68ki_wait_loop(ea, 4);
+#else
   uint res = OPER_AW_32();
 
   FLAG_N = NFLAG_32(res);
   FLAG_Z = res;
   FLAG_V = VFLAG_CLEAR;
   FLAG_C = CFLAG_CLEAR;
+#endif
 }
 
 
