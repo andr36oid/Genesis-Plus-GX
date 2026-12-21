@@ -190,6 +190,20 @@ INLINE void WRITE_LONG(void *address, uint32 data)
 
 #ifdef ALIGN_LONG
 #ifdef LSB_FIRST
+#if defined(__aarch64__)
+/* Each cached row is eight pixels. Scroll can put dst at any byte offset. */
+#define DRAW_COLUMN(ATTR, LINE) \
+  do { \
+    uint64_t left, right; \
+    memcpy(&left, &bg_pattern_cache[((ATTR & 0x1fff) << 6) | (LINE)], 8); \
+    memcpy(&right, &bg_pattern_cache[((ATTR & 0x1fff0000) >> 10) | (LINE)], 8); \
+    left |= ((ATTR >> 13) & 7) * UINT64_C(0x1010101010101010); \
+    right |= ((ATTR >> 29) & 7) * UINT64_C(0x1010101010101010); \
+    memcpy(dst, &left, 8); \
+    memcpy(dst + 2, &right, 8); \
+    dst += 4; \
+  } while (0);
+#else
 #define DRAW_COLUMN(ATTR, LINE) \
   GET_LSB_TILE(ATTR, LINE) \
   WRITE_LONG(dst, src[0] | atex); \
@@ -201,6 +215,7 @@ INLINE void WRITE_LONG(void *address, uint32 data)
   dst++; \
   WRITE_LONG(dst, src[1] | atex); \
   dst++;
+#endif
 #define DRAW_COLUMN_IM2(ATTR, LINE) \
   GET_LSB_TILE_IM2(ATTR, LINE) \
   WRITE_LONG(dst, src[0] | atex); \

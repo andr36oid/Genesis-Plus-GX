@@ -2023,6 +2023,53 @@ unsigned int YM2612Read(void)
 }
 
 /* Generate samples for ym2612 */
+/* With every envelope off, the operators cannot become audible until
+ * the next write or CSM key-on. Advance their clocks over the whole block.
+ * Keep the regular mixer for DAC playback, LFO and timer A. */
+static int quiet_block(int *buffer, int length)
+{
+  unsigned int c, j, ticks;
+  int level;
+  if (length <= 0 || ym2612.dacen || (ym2612.OPN.ST.mode & 1) ||
+      ym2612.OPN.SL3.key_csm || ym2612.OPN.lfo_timer_overflow)
+    return 0;
+
+  for (c = 0; c < 6; c++)
+  {
+    FM_CH *ch = &ym2612.CH[c];
+    if (ch->pms)
+      return 0;
+    for (j = 0; j < 4; j++)
+      if (ch->SLOT[j].state != EG_OFF || ch->SLOT[j].vol_out < ENV_QUIET)
+        return 0;
+  }
+
+  for (c = 0; c < 6; c++)
+  {
+    FM_CH *ch = &ym2612.CH[c];
+    for (j = 0; j < 4; j++)
+      ch->SLOT[j].phase += (UINT32)ch->SLOT[j].Incr * length;
+    ch->op1_out[0] = (length == 1) ? ch->op1_out[1] : 0;
+    ch->op1_out[1] = 0;
+    out_fm[c] = 0;
+    if (ch->mem_connect != &mem)
+      ch->mem_value = 0;
+  }
+
+  /* After reset the first count is zero. Subsequent ticks cycle 1..4095. */
+  ticks = (ym2612.OPN.eg_timer + length) / 3;
+  ym2612.OPN.eg_timer = (ym2612.OPN.eg_timer + length) % 3;
+  if (ticks)
+    ym2612.OPN.eg_cnt = 1 + (ym2612.OPN.eg_cnt + ticks - 1) % 4095;
+
+  /* A zero output still has a positive bias on the discrete chip. */
+  level = (chip_type == YM2612_DISCRETE) ? 6 * (4 << 5) : 0;
+  for (j = 0; j < 2u * length; j++)
+    buffer[j] = level;
+  INTERNAL_TIMER_B(length);
+  return 1;
+}
+
 void YM2612Update(int *buffer, int length)
 {
   int i;
@@ -2051,6 +2098,9 @@ void YM2612Update(int *buffer, int length)
   refresh_fc_eg_chan(&ym2612.CH[3]);
   refresh_fc_eg_chan(&ym2612.CH[4]);
   refresh_fc_eg_chan(&ym2612.CH[5]);
+
+  if (quiet_block(buffer, length))
+    return;
 
   /* buffering */
   for(i=0; i<length; i++)
