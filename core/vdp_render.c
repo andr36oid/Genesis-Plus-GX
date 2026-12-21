@@ -5094,6 +5094,39 @@ void blank_line(int line, int offset, int width)
  * lookups so in-order cores can issue loads before earlier colors arrive. */
 INLINE void remap_pixels(PIXEL_OUT_T *dst, const uint8 *src, const PIXEL_OUT_T *palette, int width)
 {
+#if defined(__aarch64__) && defined(__ARM_NEON) && defined(USE_16BPP_RENDERING)
+  /* Normal mode 5 usually has three identical banks. Check the actual
+   * colors on this line, including during palette and mode changes. */
+  if (width >= 128 && !memcmp(palette, palette + 64, 128 * sizeof(*palette)))
+  {
+    uint8x16x4_t lo, hi;
+    uint8x16_t used = vdupq_n_u8(0);
+    int i;
+    for (i = 0; i < 4; i++)
+    {
+      uint8x16x2_t pair = vld2q_u8((const uint8 *)(palette + 16 * i));
+      lo.val[i] = pair.val[0];
+      hi.val[i] = pair.val[1];
+    }
+    for (i = 0; i <= width - 16; i += 16)
+    {
+      uint8x16_t raw = vld1q_u8(src + i);
+      uint8x16_t idx = vandq_u8(raw, vdupq_n_u8(63));
+      uint8x16x2_t pair;
+      used = vmaxq_u8(used, raw);
+      pair.val[0] = vqtbl4q_u8(lo, idx);
+      pair.val[1] = vqtbl4q_u8(hi, idx);
+      vst2q_u8((uint8 *)(dst + i), pair);
+    }
+    /* A fourth-bank index requires the original full lookup. */
+    if (vmaxvq_u8(used) < 192)
+    {
+      src += i;
+      dst += i;
+      width -= i;
+    }
+  }
+#endif
 #if defined(__aarch64__) && defined(USE_16BPP_RENDERING)
   for (; width >= 8; width -= 8, src += 8, dst += 8)
   {

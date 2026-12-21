@@ -183,7 +183,10 @@
 *   TL_RES_LEN - sinus resolution (X axis)
 */
 #define TL_TAB_LEN (13*2*TL_RES_LEN)
-static signed short tl_tab[TL_TAB_LEN]; /* 14-bit values: 16-bit entries halve the cache footprint */
+/* For audible operators env*8 and the logarithmic sine offset are
+ * each below TL_TAB_LEN. The zero-filled tail supplies silence without
+ * an extra branch between the two dependent table reads. */
+static signed short tl_tab[2 * TL_TAB_LEN];
 
 #define ENV_QUIET    (TL_TAB_LEN>>3)
 
@@ -1433,8 +1436,6 @@ INLINE signed int op_calc(UINT32 phase, unsigned int env, unsigned int pm, unsig
 {
   UINT32 p = (env<<3) + sin_tab[ ( (phase >> SIN_BITS) + (pm >> 1) ) & SIN_MASK ];
 
-  if (p >= TL_TAB_LEN)
-    return 0;
   return (tl_tab[p] & opmask);
 }
 
@@ -1442,8 +1443,6 @@ INLINE signed int op_calc1(UINT32 phase, unsigned int env, unsigned int pm, unsi
 {
   UINT32 p = (env<<3) + sin_tab[ ( ( phase >> SIN_BITS ) + pm ) & SIN_MASK ];
 
-  if (p >= TL_TAB_LEN)
-    return 0;
   return (tl_tab[p] & opmask);
 }
 
